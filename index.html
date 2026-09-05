@@ -23,6 +23,7 @@
 <div class="toolbar"><div class="row">
 <button class="primary" onclick="addBank()">＋ Add Account</button>
 <button class="primary" onclick="openEntryModal()">＋ Add Entry</button>
+<button class="primary" style="font-weight:800" onclick="cleanExistingDuplicates()">🧹 Clean Duplicates</button>
 <label class="filebtn">⬆ Import Bank Statement<input id="csvInput" type="file" accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden></label>
 <button class="secondary" onclick="renameBank()">✏ Rename Account</button>
 <button class="secondary" onclick="accountDetails()">ℹ Account Details</button>
@@ -103,10 +104,34 @@
 
 <div id="rawModal" class="modal"><div class="modalbox"><h2>Raw Statement Preview</h2><div class="small">Passbook automatically detects the transaction header, skips statement-information rows above it, and hides blank/unused transaction columns. Use the controls only if a bank sends an unusual layout.</div><div id="rawHint" class="rawhint"></div><div class="rawtools"><button class="secondary" onclick="rawKeepNonBlank()">Hide Blank Columns</button><button class="secondary" onclick="rawSelectAllCols(true)">Show All Columns</button><button class="secondary" onclick="rawSelectAllCols(false)">Hide All Columns</button><button class="secondary" onclick="rawRestoreRows()">Restore Rows</button><button class="secondary" onclick="rawAutoHeader()">Auto Detect Header</button></div><div class="rawpreviewwrap"><table id="rawTable" class="rawtable"></table></div><div class="row" style="margin-top:11px"><button class="primary" onclick="rawContinue()">Continue to Column Mapping</button><button class="secondary" onclick="closeRaw()">Cancel</button></div></div></div>
 
-<div id="mapModal" class="modal"><div class="modalbox"><h2>Map Statement Columns</h2><div class="small">Select the matching column for each field. Supports CSV, XLSX and legacy XLS bank/credit-card statements. CR/DR markers, refunds and payments are interpreted automatically when an Amount column is used.</div><div id="mapping" class="mappinggrid"></div><div class="row" style="margin-top:12px"><button class="primary" onclick="openPreview()">Continue to Preview</button><button class="secondary" onclick="closeMap()">Cancel</button></div></div></div>
+<div id="mapModal" class="modal"><div class="modalbox"><h2>Map Statement Columns</h2><div class="small">Normally mapped automatically. This screen appears only when the statement layout cannot be identified confidently. Supports CSV, XLSX and legacy XLS bank/credit-card statements. Withdrawals/Deposits, Debit/Credit, AMT + CR/DR markers, refunds and payments are interpreted automatically.</div><div id="mapping" class="mappinggrid"></div><div class="row" style="margin-top:12px"><button class="primary" onclick="try{openPreview()}catch(e){console.error(e);alert('Preview error: '+(e&&e.message?e.message:e))}">Continue to Preview</button><button class="secondary" onclick="closeMap()">Cancel</button></div></div></div>
 
 <div id="previewModal" class="modal"><div class="modalbox"><h2>Import Preview</h2><div id="previewInfo" class="preview-info"></div><div class="preview-actions"><button class="secondary" onclick="selectAllPreview(true)">Select All</button><button class="secondary" onclick="selectAllPreview(false)">Deselect All</button><button class="danger" onclick="removeSelectedPreview()">Remove Selected</button><button class="secondary" onclick="removeDuplicatesPreview()">Remove Duplicates</button><button class="secondary" onclick="restorePreview()">Restore Removed</button></div><div class="previewwrap"><table class="previewtable"><thead><tr><th>✓</th><th>Line</th><th>Date</th><th>Description</th><th>Reference</th><th>Debit</th><th>Credit</th><th>Balance</th><th>Status</th></tr></thead><tbody id="previewBody"></tbody></table></div><div class="row" style="margin-top:11px"><button class="primary" onclick="confirmImport()">✓ Confirm Import</button><button class="secondary" onclick="closePreview()">Cancel</button></div></div></div>
 <div id="toast" class="toast"></div>
+
+
+<div class="modal" id="dupCleanupModal">
+ <div class="modalbox" style="max-width:1100px">
+  <div class="modalhead"><b>🧹 Duplicate Preview</b><button class="secondary" onclick="closeDupCleanup()">✕</button></div>
+  <div style="padding:10px 14px">
+   <div id="dupCleanupCount" style="font-weight:800;margin-bottom:8px"></div>
+   <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+    <button class="secondary" onclick="setAllDupCleanup(true)">Select All</button>
+    <button class="secondary" onclick="setAllDupCleanup(false)">Deselect All</button>
+   </div>
+   <div style="overflow:auto;max-height:58vh">
+    <table>
+     <thead><tr><th>Remove?</th><th>Date</th><th>Description</th><th>Amount</th><th>Keep</th><th>Remove</th></tr></thead>
+     <tbody id="dupCleanupBody"></tbody>
+    </table>
+   </div>
+   <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">
+    <button class="secondary" onclick="closeDupCleanup()">Cancel</button>
+    <button class="danger" onclick="confirmDuplicateCleanup()">Confirm Removal</button>
+   </div>
+  </div>
+ </div>
+</div>
 
 <script>
 const KEY='bank-passbook-v4';
@@ -222,15 +247,46 @@ function deleteTransaction(id){let b=activeBank(),i=b.transactions.findIndex(t=>
 function recalculateBalances(){let b=activeBank(),r=[...b.transactions].sort((a,c)=>a.date.localeCompare(c.date)||Number(a.seq||0)-Number(c.seq||0));if(!r.length)return;let opening=Number(r[0].balance||0)-Number(r[0].credit||0)+Number(r[0].debit||0),bal=opening;r.forEach(t=>{bal+=Number(t.credit||0)-Number(t.debit||0);t.balance=bal})}
 
 function parseCSV(text){let out=[],row=[],cell='',q=false;for(let i=0;i<text.length;i++){let c=text[i],n=text[i+1];if(c=='"'&&q&&n=='"'){cell+='"';i++}else if(c=='"')q=!q;else if(c==','&&!q){row.push(cell);cell=''}else if((c=='\n'||c=='\r')&&!q){if(c=='\r'&&n=='\n')i++;row.push(cell);if(row.some(x=>String(x).trim()))out.push(row);row=[];cell=''}else cell+=c}if(cell.length||row.length){row.push(cell);if(row.some(x=>String(x).trim()))out.push(row)}return out}
-function findHeaderRow(rows){let best=-1,scoreBest=0;rows.slice(0,80).forEach((r,i)=>{let c=r.map(x=>String(x??'').toLowerCase().replace(/\s+/g,' ').trim()),joined=c.join(' | '),s=0;if(c.some(x=>/(transaction\s*)?date|value\s*date|txn\s*date|posting\s*date|post\s*date/.test(x)))s+=10;if(/narration|description|particular|merchant|transaction details|details|reference|ref|debit|withdraw|credit|deposit|balance|amount/.test(joined))s+=7;if(c.filter(Boolean).length>=2)s+=2;if(s>scoreBest){scoreBest=s;best=i}});return scoreBest>=12?best:-1}
-function sheetQuality(rows){let hi=findHeaderRow(rows);if(hi<0)return {score:-1,hi:-1};let h=rows[hi].map(x=>String(x??'').toLowerCase().trim()),joined=h.join(' | '),score=0;if(/date/.test(joined))score+=20;if(/narration|description|particular|merchant|transaction|details/.test(joined))score+=15;if(/debit|withdraw|credit|deposit|amount|balance/.test(joined))score+=15;score+=Math.min(rows.length,200)/20;return {score,hi}}
-function validTxnDate(s){return /^\d{4}-\d{2}-\d{2}$/.test(String(s||''))}
+function findHeaderRow(rows){
+ let best=-1,bestScore=-1;
+ for(let i=0;i<Math.min(rows.length,100);i++){
+  let h=(rows[i]||[]).map(x=>String(x??'').toLowerCase().replace(/\s+/g,' ').trim());
+  let joined=h.join(' | ');
+  let hasDate=h.some(v=>/^date$|date\s*&\s*time|transaction date|txn date|posting date|value date/.test(v));
+  let hasDesc=h.some(v=>/description|narration|particular|merchant|transaction details|remarks/.test(v));
+  let hasAmt=h.some(v=>/^amt$|^amount$|transaction amount|billed amount|debit amount|credit amount/.test(v));
+  let hasDC=h.some(v=>/debit\s*\/\s*credit|debit|credit|dr\s*\/\s*cr|cr\s*\/\s*dr/.test(v));
+  let hdfcExact=h.some(v=>/^date\s*&\s*time$/.test(v)) &&
+                h.some(v=>/^description$/.test(v)) &&
+                h.some(v=>/^amt$/.test(v)) &&
+                h.some(v=>/^debit\s*\/\s*credit$/.test(v));
+  let score=(hdfcExact?100:0)+(hasDate?25:0)+(hasDesc?20:0)+(hasAmt?20:0)+(hasDC?15:0);
+  if(/opening bal|account summary|total amount due|minimum amount due|credit limit/.test(joined))score-=50;
+  if(score>bestScore){bestScore=score;best=i}
+ }
+ return bestScore>=45?best:-1;
+}
+function sheetQuality(rows){
+ let hi=findHeaderRow(rows);
+ if(hi<0)return {score:-1,hi:-1};
+ let h=(rows[hi]||[]).map(x=>String(x??'').toLowerCase().replace(/\s+/g,' ').trim());
+ let joined=h.join(' | '),score=0;
+ if(h.some(v=>/^date\s*&\s*time$/.test(v)))score+=80;
+ if(h.some(v=>/^description$/.test(v)))score+=60;
+ if(h.some(v=>/^amt$/.test(v)))score+=60;
+ if(h.some(v=>/^debit\s*\/\s*credit$/.test(v)))score+=60;
+ if(/date/.test(joined))score+=20;
+ if(/narration|description|particular|merchant|transaction details/.test(joined))score+=15;
+ if(/debit|credit|amount|amt/.test(joined))score+=15;
+ score+=Math.min(rows.length,200)/20;
+ return {score,hi};
+}
 function guessedMap(headers){
  let h=headers.map(x=>String(x??'').toLowerCase().replace(/\s+/g,' ').trim());
  let pick=patterns=>{for(let i=0;i<h.length;i++)if(patterns.some(r=>r.test(h[i])))return i;return ''};
  let date=pick([/^date$/,/^date\s*&\s*time$/, /date.*time/,/(transaction|txn|posting|post|value) date/]);
  let desc=pick([/narration|description|particular|transaction details|merchant|details|remarks/]);
- let ref=pick([/reference|ref no|ref\b|cheque|chq|utr|rrn|auth/]);
+ let ref=pick([/reference|ref no|ref\b|tran id|transaction id|txn id|cheque|chq|utr|rrn|auth/]);
  let debit=pick([/^debit$|debit amount|withdraw/]);
  let credit=pick([/^credit$|credit amount|deposit/]);
  let balance=pick([/balance|closing balance|available balance/]);
@@ -303,7 +359,7 @@ function rawRestoreRows(){pending.rawRemovedRows.clear();renderRawPreview()}
 function rawSetHeader(r){pending.rawHeaderIndex=r;renderRawPreview()}
 function rawAutoHeader(){let p=pending;p.rawHeaderIndex=rawDetectHeaderIndex(p.rawRows);p.rawRemovedRows=new Set();if(p.rawHeaderIndex>0){for(let r=0;r<p.rawHeaderIndex;r++)p.rawRemovedRows.add(r)}p.rawSelectedCols=new Set(meaningfulColumns(p.rawRows.slice(Math.max(0,p.rawHeaderIndex))));renderRawPreview()}
 function closeRaw(){document.getElementById('rawModal').classList.remove('show');pending=null}
-function rawContinue(){let p=pending;if(!p.rawSelectedCols.size)return alert('Please keep at least one column.');let cols=[...p.rawSelectedCols].sort((a,b)=>a-b),hi=p.rawHeaderIndex;if(hi<0||hi>=p.rawRows.length)return alert('Please select the transaction header row.');let headers=cols.map(c=>String(p.rawRows[hi][c]??'').trim()||('Column '+(c+1)));let data=[],rowNumbers=[];for(let r=hi+1;r<p.rawRows.length;r++){if(p.rawRemovedRows.has(r))continue;let row=cols.map(c=>p.rawRows[r][c]??'');if(row.some(nonEmptyCell)){data.push(row);rowNumbers.push(r+1)}}p.headers=headers;p.rows=data;p.rowNumbers=rowNumbers;p.headerIndex=hi;p.sourceCols=cols;p.smartMap=guessedMap(headers);document.getElementById('rawModal').classList.remove('show');showMapping(canSmartImport(p.smartMap))}
+function rawContinue(){let p=pending;if(!p.rawSelectedCols.size)return alert('Please keep at least one column.');let cols=[...p.rawSelectedCols].sort((a,b)=>a-b),hi=p.rawHeaderIndex;if(hi<0||hi>=p.rawRows.length)return alert('Please select the transaction header row.');let headers=cols.map(c=>String(p.rawRows[hi][c]??'').trim()||('Column '+(c+1)));let data=[],rowNumbers=[];for(let r=hi+1;r<p.rawRows.length;r++){if(p.rawRemovedRows.has(r))continue;let row=cols.map(c=>p.rawRows[r][c]??'');if(row.some(nonEmptyCell)){data.push(row);rowNumbers.push(r+1)}}p.headers=headers;p.rows=data;p.rowNumbers=rowNumbers;p.headerIndex=hi;p.sourceCols=cols;p.smartMap=guessedMap(headers);document.getElementById('rawModal').classList.remove('show');if(canSmartImport(p.smartMap)){showMapping(true);recoverSmartMapping();openPreview()}else{showMapping(false)}}
 
 document.getElementById('csvInput').addEventListener('change',async e=>{let f=e.target.files[0];if(!f)return;try{let rows,ext=f.name.toLowerCase(),sheetName='';if(ext.endsWith('.csv')){rows=parseCSV(await f.text());sheetName='CSV'}else if(ext.endsWith('.xlsx')||ext.endsWith('.xls')){if(typeof XLSX==='undefined')throw Error('Excel reader did not load. Connect to the internet once and try again.');let wb=XLSX.read(await f.arrayBuffer(),{type:'array',cellDates:true});let best=null;wb.SheetNames.forEach(n=>{let rr=XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,defval:'',raw:true,blankrows:true});rr=normaliseMatrix(rr);let nonempty=rr.filter(r=>r.some(nonEmptyCell)),q=sheetQuality(nonempty);let score=q.score;if(!best||score>best.score)best={name:n,rows:rr,score}});if(!best)throw Error('No worksheet could be read from this Excel statement.');rows=best.rows;sheetName=best.name}else throw Error('Please select CSV, XLSX or XLS.');rows=normaliseMatrix(rows);let first=rows.findIndex(r=>r.some(nonEmptyCell)),last=rows.length-1;while(last>=0&&!rows[last].some(nonEmptyCell))last--;if(first<0||last<first)throw Error('The file does not contain readable data.');rows=rows.slice(first,last+1);pending={rawRows:rows,sheetName,fileName:f.name};showRawPreview()}catch(err){console.error(err);alert(err.message)}finally{e.target.value=''}})
 function showMapping(smart=false){let h=pending.headers,g=pending.smartMap||guessedMap(h);
@@ -316,11 +372,34 @@ function showMapping(smart=false){let h=pending.headers,g=pending.smartMap||gues
 function closeMap(){document.getElementById('mapModal').classList.remove('show');pending=null}
 function num(v){if(v===null||v===undefined||v==='')return 0;let s=String(v).replace(/₹/g,'').replace(/,/g,'').replace(/\s/g,'');let neg=/^\(.*\)$/.test(s);if(neg)s=s.slice(1,-1);let n=parseFloat(s);return isNaN(n)?0:neg?-n:n}
 function dateNorm(v){if(v instanceof Date&&!isNaN(v))return `${v.getFullYear()}-${String(v.getMonth()+1).padStart(2,'0')}-${String(v.getDate()).padStart(2,'0')}`;let s=String(v??'').trim();if(!s)return '';s=s.replace(/\s+/g,' ').trim();let dateOnly=s.split(/\s+/)[0];let m=dateOnly.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})$/);if(m)return `${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}`;m=dateOnly.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{2,4})$/);if(m){let y=m[3].length===2?'20'+m[3]:m[3];return `${y}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}`}let d=new Date(s);return isNaN(d)?'':`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`}
+
+function validTxnDate(s){
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(String(s||''))) return false;
+ let [y,m,d]=String(s).split('-').map(Number);
+ if(y<1900||y>2200||m<1||m>12||d<1||d>31) return false;
+ let dt=new Date(y,m-1,d);
+ return dt.getFullYear()===y && dt.getMonth()===m-1 && dt.getDate()===d;
+}
+
 function displayDate(s){let m=String(s).match(/^(\d{4})-(\d{2})-(\d{2})$/);return m?`${m[3]}-${m[2]}-${m[1]}`:s}
-function transactionKey(t){return [t.date,String(t.description||'').trim().toLowerCase(),String(t.reference||'').trim().toLowerCase(),Number(t.debit||0),Number(t.credit||0)].join('|')}
+function transactionCoreKey(t){return [t.date,String(t.description||'').trim().toLowerCase().replace(/\s+/g,' '),Number(t.debit||0).toFixed(2),Number(t.credit||0).toFixed(2)].join('|')}
+function transactionKey(t){return [transactionCoreKey(t),String(t.reference||'').trim().toLowerCase()].join('|')}
+function sameTransaction(a,b){
+ if(transactionCoreKey(a)!==transactionCoreKey(b))return false;
+ let ar=String(a.reference||'').trim().toLowerCase(),br=String(b.reference||'').trim().toLowerCase();
+ return ar===br || !ar || !br;
+}
+function recoverSmartMapping(){
+ let g=pending?.smartMap||guessedMap(pending?.headers||[]);
+ let pairs=[['mDate',g.date],['mDesc',g.desc],['mRef',g.ref],['mDebit',g.debit],['mCredit',g.credit],['mAmount',g.amount],['mType',g.type],['mBalance',g.balance]];
+ pairs.forEach(([id,val])=>{let el=document.getElementById(id);if(el&&el.value===''&&val!=='')el.value=String(val)});
+ return g;
+}
 function openPreview(){
- let get=x=>document.getElementById(x).value,di=get('mDate');
- if(di==='')return alert('Please select the Date column.');
+ let get=x=>{let el=document.getElementById(x);return el?el.value:''};
+ recoverSmartMapping();
+ let di=get('mDate');
+ if(di==='')return alert('The transaction Date column could not be identified automatically. Please select Date once; the other fields will remain auto-detected.');
  let de=get('mDesc'),ri=get('mRef'),dbi=get('mDebit'),ci=get('mCredit'),ai=get('mAmount'),ti=get('mType'),bi=get('mBalance');
  // Last-chance recovery: some card statements rename AMT/Amount without warning.
  if(dbi===''&&ci===''&&ai===''){
@@ -336,7 +415,7 @@ function openPreview(){
  if(health.dated>0 && health.withAmount===0){
   return alert('No transaction amounts detected. The Date/Description mapping looks readable, but Debit/Credit/Amount is empty or mapped to the wrong column. Please correct the amount mapping. Nothing has been imported.');
  }
- let b=activeBank(),existing=new Set(b.transactions.map(transactionKey)),seen=new Set();pending.preview=[];pending.zeroAmountSkipped=0;
+ let b=activeBank(),existing=b.transactions||[],seen=[];pending.preview=[];pending.zeroAmountSkipped=0;
  pending.rows.forEach((r,k)=>{
   let date=dateNorm(r[di]);if(!validTxnDate(date))return;
   let debit=dbi===''?0:Math.abs(num(r[dbi])),credit=ci===''?0:Math.abs(num(r[ci]));
@@ -349,7 +428,7 @@ function openPreview(){
   if(!(debit>0||credit>0)){pending.zeroAmountSkipped++;return;}
   if(debit>0&&credit>0){let rowText=r.map(x=>String(x??'')).join(' ').toLowerCase();if(/refund|reversal|payment|\bcr\b/.test(rowText))debit=0;else credit=0;}
   let desc=de===''?'':String(r[de]??'').trim();if(!desc){desc=r.map(x=>String(x??'').trim()).filter(Boolean).slice(0,4).join(' | ')}
-  let t={id:uid(),date,description:desc,reference:ri===''?'':String(r[ri]??'').trim(),debit,credit,balance:bi===''?null:num(r[bi]),type:credit>0?'credit':'debit',seq:k,lineNumber:(pending.rowNumbers&&pending.rowNumbers[k])?pending.rowNumbers[k]:pending.headerIndex+k+2,removed:false,duplicate:false,existing:false};let key=transactionKey(t);if(seen.has(key))t.duplicate=true;if(existing.has(key))t.existing=true;seen.add(key);pending.preview.push(t)
+  let t={id:uid(),date,description:desc,reference:ri===''?'':String(r[ri]??'').trim(),debit,credit,balance:bi===''?null:num(r[bi]),type:credit>0?'credit':'debit',seq:k,lineNumber:(pending.rowNumbers&&pending.rowNumbers[k])?pending.rowNumbers[k]:pending.headerIndex+k+2,removed:false,duplicate:false,existing:false};if(seen.some(x=>sameTransaction(x,t)))t.duplicate=true;if(existing.some(x=>sameTransaction(x,t)))t.existing=true;seen.push(t);pending.preview.push(t)
  });
  if(!pending.preview.length)return alert('No clean transaction rows with a non-zero amount were found. Please check Date and Amount/Debit/Credit mapping. Nothing has been imported.');
  buildPreviewBalances();renderPreview();document.getElementById('mapModal').classList.remove('show');document.getElementById('previewModal').classList.add('show')
@@ -358,10 +437,60 @@ function buildPreviewBalances(){let b=activeBank(),r=[...b.transactions].sort((a
 function renderPreview(){let body=document.getElementById('previewBody');body.innerHTML='';let active=0,removed=0,dups=0;pending.preview.forEach(t=>{if(t.removed)removed++;else active++;if(t.duplicate||t.existing)dups++;let tr=document.createElement('tr');if(t.duplicate||t.existing)tr.classList.add('duplicate');if(t.removed)tr.classList.add('removed');let status=t.existing?'ALREADY EXISTS':t.duplicate?'DUPLICATE':'NEW',cl=t.existing?'status-exists':t.duplicate?'status-dup':'status-new';tr.innerHTML=`<td><input type="checkbox" class="previewCheck" data-id="${t.id}" ${t.removed?'':'checked'}></td><td class="line-number">${t.lineNumber}</td><td>${esc(displayDate(t.date))}</td><td class="desc">${esc(t.description)}</td><td>${esc(t.reference)}</td><td class="right debit">${t.debit?money(t.debit):''}</td><td class="right credit">${t.credit?money(t.credit):''}</td><td class="right">${money(t.balance)}</td><td class="${cl}">${status}</td>`;body.appendChild(tr)});let skipped=Number(pending.zeroAmountSkipped||0);document.getElementById('previewInfo').innerHTML=`<b>${active}</b> lines ready &nbsp;•&nbsp; <b>${dups}</b> duplicate/existing &nbsp;•&nbsp; <b>${removed}</b> removed${skipped?` &nbsp;•&nbsp; <b>${skipped}</b> zero/missing-amount row(s) skipped`:''}<br><span class="small">Red rows are duplicate or already-existing transactions. Rows without a usable amount are never imported.</span>`}
 function selectAllPreview(v){document.querySelectorAll('.previewCheck').forEach(x=>x.checked=v)}
 function removeSelectedPreview(){let ids=[...document.querySelectorAll('.previewCheck:checked')].map(x=>x.dataset.id);if(!ids.length)return alert('Select the lines you want to remove.');pending.preview.forEach(t=>{if(ids.includes(t.id))t.removed=true});renderPreview()}
+let duplicateCleanupPlan=[];
+
+function cleanExistingDuplicates(){
+ let b=activeBank(),arr=b.transactions||[],groups=[];
+ for(let i=0;i<arr.length;i++){
+  for(let j=i+1;j<arr.length;j++){
+   if(!sameTransaction(arr[i],arr[j]))continue;
+   let a=arr[i],c=arr[j],ar=String(a.reference||'').trim(),cr=String(c.reference||'').trim();
+   let keep,remove;
+   if(ar&&!cr){keep=a;remove=c}
+   else if(!ar&&cr){keep=c;remove=a}
+   else if(ar&&cr&&ar===cr){keep=a;remove=c}
+   else if(!ar&&!cr){keep=a;remove=c}
+   else continue; // different nonblank references: preserve both
+   if(!groups.some(g=>g.remove.id===remove.id))groups.push({keep,remove,selected:true});
+  }
+ }
+ duplicateCleanupPlan=groups;
+ if(!groups.length)return toast('No removable duplicates found.');
+ renderDuplicateCleanupPreview();
+ document.getElementById('dupCleanupModal').classList.add('show');
+}
+
+function renderDuplicateCleanupPreview(){
+ let rows=duplicateCleanupPlan.map((g,i)=>`<tr>
+ <td><input type="checkbox" ${g.selected?'checked':''} onchange="duplicateCleanupPlan[${i}].selected=this.checked;updateDupCleanupCount()"></td>
+ <td>${displayDate(g.keep.date)}</td>
+ <td>${esc(g.keep.description||'')}</td>
+ <td>${g.keep.debit?money(g.keep.debit):''}${g.keep.credit?money(g.keep.credit):''}</td>
+ <td><b style="color:#18794e">KEEP</b><br>${esc(g.keep.reference||'(blank)')}</td>
+ <td><b style="color:#b42318">REMOVE</b><br>${esc(g.remove.reference||'(blank)')}</td>
+ </tr>`).join('');
+ document.getElementById('dupCleanupBody').innerHTML=rows;
+ updateDupCleanupCount();
+}
+function updateDupCleanupCount(){
+ let n=duplicateCleanupPlan.filter(g=>g.selected).length;
+ document.getElementById('dupCleanupCount').textContent=duplicateCleanupPlan.length+' duplicate(s) found · '+n+' proposed for removal';
+}
+function setAllDupCleanup(v){duplicateCleanupPlan.forEach(g=>g.selected=v);renderDuplicateCleanupPreview()}
+function closeDupCleanup(){document.getElementById('dupCleanupModal').classList.remove('show')}
+function confirmDuplicateCleanup(){
+ let chosen=duplicateCleanupPlan.filter(g=>g.selected);
+ if(!chosen.length)return alert('No duplicate rows selected for removal.');
+ if(!confirm('Remove '+chosen.length+' selected duplicate transaction(s)?\n\nRows marked KEEP will remain.'))return;
+ let ids=new Set(chosen.map(g=>g.remove.id)),b=activeBank();
+ b.transactions=(b.transactions||[]).filter(t=>!ids.has(t.id));
+ recalculateBalances();save();render();closeDupCleanup();
+ toast(chosen.length+' duplicate transaction(s) removed.');
+}
 function removeDuplicatesPreview(){pending.preview.forEach(t=>{if(t.duplicate||t.existing)t.removed=true});renderPreview()}
 function restorePreview(){pending.preview.forEach(t=>t.removed=false);renderPreview()}
 function closePreview(){document.getElementById('previewModal').classList.remove('show');pending=null}
-function confirmImport(){let b=activeBank();if(!pending?.preview)return;let candidates=pending.preview.filter(t=>!t.removed);if(!candidates.length)return alert('No rows are selected for import.');let bad=candidates.filter(t=>!(Number(t.debit||0)>0||Number(t.credit||0)>0));if(bad.length)return alert('Import blocked: '+bad.length+' selected row(s) have no Debit or Credit amount. Please cancel and correct the mapping.');let keys=new Set(b.transactions.map(transactionKey)),added=0,skipped=0;candidates.forEach(t=>{let k=transactionKey(t);if(keys.has(k)||t.duplicate||t.existing){skipped++;return}b.transactions.push({...t,balance:Number(t.balance||0)});keys.add(k);added++});if(!added&&skipped===0)return alert('Nothing was imported.');b.transactions.sort((a,c)=>a.date.localeCompare(c.date)||Number(a.seq||0)-Number(c.seq||0));recalculateBalances();save();closePreview();render();toast(added+' transaction(s) imported. '+skipped+' duplicate/existing row(s) skipped.')}
+function confirmImport(){let b=activeBank();if(!pending?.preview)return;let candidates=pending.preview.filter(t=>!t.removed);if(!candidates.length)return alert('No rows are selected for import.');let bad=candidates.filter(t=>!(Number(t.debit||0)>0||Number(t.credit||0)>0));if(bad.length)return alert('Import blocked: '+bad.length+' selected row(s) have no Debit or Credit amount. Please cancel and correct the mapping.');let added=0,skipped=0;candidates.forEach(t=>{if((b.transactions||[]).some(x=>sameTransaction(x,t))||t.duplicate||t.existing){skipped++;return}b.transactions.push({...t,balance:Number(t.balance||0)});added++});if(!added&&skipped===0)return alert('Nothing was imported.');b.transactions.sort((a,c)=>a.date.localeCompare(c.date)||Number(a.seq||0)-Number(c.seq||0));recalculateBalances();save();closePreview();render();toast(added+' transaction(s) imported. '+skipped+' duplicate/existing row(s) skipped.')}
 function renderMonthly(){let b=activeBank(),m={};b.transactions.forEach(t=>{let k=t.date.slice(0,7);if(!k)return;(m[k]??={credit:0,debit:0,count:0});m[k].credit+=Number(t.credit||0);m[k].debit+=Number(t.debit||0);m[k].count++});let ks=Object.keys(m).sort().reverse();document.getElementById('monthlyContent').innerHTML=ks.length?`<div class="tablewrap"><table class="monthtable"><tr><th>Month</th><th class="right">Credits</th><th class="right">Debits</th><th class="right">Transactions</th></tr>${ks.map(k=>`<tr><td>${k}</td><td class="right green">${money(m[k].credit)}</td><td class="right red">${money(m[k].debit)}</td><td class="right">${m[k].count}</td></tr>`).join('')}</table></div>`:'No monthly data.'}
 
 function currentFilteredRows(){return getFilteredRows()}
