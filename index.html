@@ -453,6 +453,12 @@ function sameDayDuplicate(a,b){
  let ar=normalTxnRef(a.reference),br=normalTxnRef(b.reference),aReliable=reliableReference(ar),bReliable=reliableReference(br);
  return !(aReliable&&bReliable&&ar!==br);
 }
+function samePDFBalanceDuplicate(a,b){
+ if(!a||!b||a.date!==b.date)return false;
+ if(Number(a.debit||0).toFixed(2)!==Number(b.debit||0).toFixed(2)||Number(a.credit||0).toFixed(2)!==Number(b.credit||0).toFixed(2))return false;
+ let ab=Number(a.balance),bb=Number(b.balance);
+ return Number.isFinite(ab)&&Number.isFinite(bb)&&ab.toFixed(2)===bb.toFixed(2);
+}
 function possibleDuplicate(a,b){
  if(!a||!b)return false;
  if(Number(a.debit||0).toFixed(2)!==Number(b.debit||0).toFixed(2))return false;
@@ -493,7 +499,9 @@ function openPreview(){
   if(seen.has(key))t.duplicate=true;
   if(existing.has(key))t.existing=true;
   let existingSame=!t.existing?existingRows.find(x=>sameDayDuplicate(t,x)):null;
+  let existingPDF=!t.existing&&pending.pdfResult?existingRows.find(x=>samePDFBalanceDuplicate(t,x)):null;
   if(existingSame){t.existing=true;t.referenceUpgrade=reliableReference(t.reference)&&!reliableReference(existingSame.reference)}
+  if(existingPDF)t.existing=true;
   if(!t.duplicate&&!t.existing){let seenSame=seenRows.find(x=>sameDayDuplicate(t,x));if(seenSame){if(reliableReference(t.reference)&&!reliableReference(seenSame.reference)){seenSame.duplicate=true;seenSame.removed=true}else t.duplicate=true}}
   if(!t.duplicate&&!t.existing){let nearExisting=existingRows.some(x=>possibleDuplicate(t,x)),nearSeen=seenRows.find(x=>possibleDuplicate(t,x));if(nearExisting){t.possible=true;t.removed=true}else if(nearSeen){if(reliableReference(t.reference)&&!reliableReference(nearSeen.reference)){nearSeen.possible=true;nearSeen.removed=true}else{t.possible=true;t.removed=true}}}
   seen.add(key);seenRows.push(t);pending.preview.push(t);
@@ -620,8 +628,8 @@ function parseBankPDF(pages){
    const fed=bank==='Federal Bank';
    const cell=(lo,hi)=>pdfJoin(same.filter(w=>w.x>=lo&&w.x<hi));
    let debit,credit,balance;
-   try{debit=pdfMoney(cell(fed?420:330,fed?480:405));credit=pdfMoney(cell(fed?480:405,fed?520:480));balance=pdfMoney(cell(fed?520:480,fed?565:575));}catch(e){throw Error('Page '+p.number+', transaction '+count+': '+e.message+'. Nothing has been imported.');}
-   if(!cell(fed?420:330,fed?480:405)||!cell(fed?480:405,fed?520:480)||!cell(fed?520:480,fed?565:575)||debit<0||credit<0||!(debit>0||credit>0)||(debit>0&&credit>0))throw Error('Page '+p.number+': the transaction columns do not match a supported template. Nothing has been imported.');
+   try{debit=pdfMoney(cell(fed?420:330,fed?465:405));credit=pdfMoney(cell(fed?465:405,fed?509:480));balance=pdfMoney(cell(fed?509:480,fed?565:575));}catch(e){throw Error('Page '+p.number+', transaction '+count+': '+e.message+'. Nothing has been imported.');}
+   if(!cell(fed?509:480,fed?565:575)||debit<0||credit<0||!(debit>0||credit>0)||(debit>0&&credit>0))throw Error('Page '+p.number+': the transaction columns do not match a supported template. Nothing has been imported.');
    if(fed&&/\bDR\b/i.test(cell(565,590)))balance=-Math.abs(balance);
    let low=d.y-(fed?2.5:8.5),high=k+1<dates.length?dates[k+1].y-(fed?2.5:8.5):835;
    const footer=ws.filter(w=>/^(?:GRAND TOTAL|Page\b|\* Date format)/i.test(w.s)&&w.y>d.y);if(footer.length)high=Math.min(high,...footer.map(w=>w.y-2));
@@ -633,7 +641,7 @@ function parseBankPDF(pages){
    rows.push([date,description,ref,debit,credit,balance]);
   }
   if(bank==='Federal Bank'){
-   const o=ws.find(w=>/^Opening Balance$/i.test(w.s));if(o){const line=ws.filter(w=>Math.abs(w.y-o.y)<2.5);const v=pdfJoin(line.filter(w=>w.x>=520&&w.x<565));if(v)opening=pdfMoney(v)*(/\bDR\b/.test(pdfJoin(line.filter(w=>w.x>=565)))?-1:1);}
+   const o=ws.find(w=>/^Opening Balance$/i.test(w.s));if(o){const line=ws.filter(w=>Math.abs(w.y-o.y)<2.5);const v=pdfJoin(line.filter(w=>w.x>=509&&w.x<565));if(v)opening=pdfMoney(v)*(/\bDR\b/.test(pdfJoin(line.filter(w=>w.x>=565)))?-1:1);}
   }
  }
  if(!rows.length)throw Error('No readable transactions found. Scanned/image PDFs are not supported; download the original statement PDF from your bank.');
