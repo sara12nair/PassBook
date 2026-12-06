@@ -40,7 +40,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
 </style>
 </head>
 <body>
-<header><h1>📒 Universal Passbook</h1><div class="small" style="color:white">Build 2611_10_0952 · SBI / Federal PDF import</div><div class="sub">Manage banks, loans, chits, investments and other accounts locally. Raw preview and enhanced duplicate protection enabled.</div></header>
+<header><h1>📒 Universal Passbook</h1><div class="small" style="color:white">Build 261206_1110 · Credit Card Net Availability</div><div class="sub">Manage banks, loans, chits, investments and other accounts locally. Raw preview and enhanced duplicate protection enabled.</div></header>
 <main>
 <div class="toolbar"><div class="row">
 <button class="primary" onclick="addBank()">＋ Add Account</button>
@@ -73,6 +73,18 @@ button:disabled{opacity:.45;cursor:not-allowed}
 <select id="pageSize"><option value="50">50 entries</option><option value="100">100 entries</option><option value="200">200 entries</option><option value="all">All entries</option></select>
 <button class="secondary" onclick="resetFilters()">Reset</button>
 </div><div class="small" style="margin-top:6px">Search updates while typing. Click a heading to sort. Newest transactions are shown first by default. Use * as a wildcard.</div></div>
+
+<div class="card" id="ccDashboard">
+<div class="row" style="justify-content:space-between;align-items:center"><b>Credit Card Commitments</b><span class="small">Update after each new statement or payment</span></div>
+<div class="summary" style="margin-top:8px">
+<div class="metric"><span>Total bank balances</span><b id="ccBankTotal">₹0.00</b></div>
+<div class="metric"><span>Card outstanding</span><b id="ccOutstandingTotal" class="red">₹0.00</b></div>
+<div class="metric"><span>Net available after cards</span><b id="ccNetAvailable">₹0.00</b></div>
+<div class="metric"><span>Cards due within 7 days</span><b id="ccDueSoon">0</b></div>
+</div>
+<div id="ccCardRows" style="margin-top:9px"></div>
+<div class="small" style="margin-top:7px">Net available = recorded balances of Bank accounts minus the latest outstanding entered for all Credit Card accounts. Card figures are commitments, not bank transactions. When a card payment is imported, update that card’s outstanding to avoid counting the same payment twice. This tracker does not move money or alter passbook balances.</div>
+</div>
 
 <div class="summary">
 <div class="metric"><span>Opening balance</span><b id="opening">₹0.00</b></div>
@@ -329,8 +341,41 @@ function getFilteredRows(){
   let a=Math.max(Math.abs(Number(t.credit||0)),Math.abs(Number(t.debit||0)));if(amountFrom!==''&&a<Number(amountFrom))return false;if(amountTo!==''&&a>Number(amountTo))return false;return true;
  });
 }
+function accountBalance(b){
+ let all=[...(b.transactions||[])].sort((a,c)=>a.date.localeCompare(c.date)||Number(a.seq||0)-Number(c.seq||0));
+ if(!all.length)return 0;
+ return Number(all[all.length-1].balance||0);
+}
+function renderCreditCardDashboard(){
+ const banks=db.banks.filter(x=>x.type==='Bank');
+ const cards=db.banks.filter(x=>x.type==='Credit Card');
+ const bankTotal=banks.reduce((n,b)=>n+accountBalance(b),0);
+ const outstanding=cards.reduce((n,c)=>n+Math.max(0,Number(c.ccOutstanding||0)),0);
+ const today=new Date();today.setHours(0,0,0,0);
+ const dueSoon=cards.filter(c=>c.ccDueDate&&Number.isFinite(Date.parse(c.ccDueDate+'T00:00:00'))).filter(c=>{let d=new Date(c.ccDueDate+'T00:00:00');let days=Math.ceil((d-today)/86400000);return days>=0&&days<=7&&Number(c.ccOutstanding||0)>0}).length;
+ document.getElementById('ccBankTotal').textContent=money(bankTotal);
+ document.getElementById('ccOutstandingTotal').textContent=money(outstanding);
+ const net=bankTotal-outstanding;let netEl=document.getElementById('ccNetAvailable');netEl.textContent=money(net);netEl.className=net<0?'red':'green';
+ document.getElementById('ccDueSoon').textContent=String(dueSoon);
+ const host=document.getElementById('ccCardRows');
+ if(!cards.length){host.innerHTML='<div class="small">No Credit Card account yet. Add an account and choose account type “Credit Card” to start tracking it.</div>';return}
+ host.innerHTML='<div class="tablewrap"><table style="width:100%;min-width:760px;border-collapse:collapse"><thead><tr><th style="text-align:left;padding:7px">Card</th><th style="text-align:right;padding:7px">Outstanding (₹)</th><th style="text-align:right;padding:7px">Statement due (₹)</th><th style="padding:7px">Payment due</th><th style="padding:7px">Pay from bank</th><th style="padding:7px">Status</th></tr></thead><tbody>'+cards.map(c=>{
+  let due=c.ccDueDate||'';let days=due?Math.ceil((new Date(due+'T00:00:00')-today)/86400000):null;
+  let status=!Number(c.ccOutstanding||0)?'No outstanding':!due?'Add due date':days<0?'OVERDUE':days<=7?'Due soon':days<=15?'Upcoming':'On track';
+  let cls=days!==null&&days<0?'red':days!==null&&days<=7?'red':days!==null&&days<=15?'':'green';
+  return `<tr><td style="padding:7px;border-top:1px solid #e5e7eb"><b>${esc(c.name)}</b><div class="small">${esc(c.institution||'')}</div></td><td style="padding:7px;border-top:1px solid #e5e7eb;text-align:right"><input type="number" min="0" step="0.01" value="${Number(c.ccOutstanding||0)||''}" placeholder="0" style="width:130px;text-align:right" onchange="updateCCField('${c.id}','ccOutstanding',this.value)"></td><td style="padding:7px;border-top:1px solid #e5e7eb;text-align:right"><input type="number" min="0" step="0.01" value="${Number(c.ccStatementDue||0)||''}" placeholder="0" style="width:130px;text-align:right" onchange="updateCCField('${c.id}','ccStatementDue',this.value)"></td><td style="padding:7px;border-top:1px solid #e5e7eb"><input type="date" value="${esc(due)}" onchange="updateCCField('${c.id}','ccDueDate',this.value)"></td><td style="padding:7px;border-top:1px solid #e5e7eb"><select style="max-width:165px" onchange="updateCCField('${c.id}','ccPaymentBankId',this.value)"><option value="">Select bank</option>${banks.map(b=>`<option value="${b.id}" ${c.ccPaymentBankId===b.id?'selected':''}>${esc(b.name)}</option>`).join('')}</select></td><td style="padding:7px;border-top:1px solid #e5e7eb" class="${cls}"><b>${status}</b></td></tr>`;
+ }).join('')+'</tbody></table></div>'+(banks.length?'<div style="margin-top:10px"><b>Bank-wise available after card commitments</b><div class="tablewrap" style="margin-top:6px"><table style="width:100%;border-collapse:collapse;min-width:500px"><thead><tr><th style="text-align:left;padding:7px">Bank</th><th style="text-align:right;padding:7px">Passbook balance</th><th style="text-align:right;padding:7px">Card reserve</th><th style="text-align:right;padding:7px">Available</th></tr></thead><tbody>'+banks.map(b=>{let reserve=cards.filter(c=>c.ccPaymentBankId===b.id).reduce((n,c)=>n+Math.max(0,Number(c.ccOutstanding||0)),0),bal=accountBalance(b),avail=bal-reserve;return `<tr><td style="padding:7px;border-top:1px solid #e5e7eb">${esc(b.name)}</td><td style="padding:7px;text-align:right;border-top:1px solid #e5e7eb">${money(bal)}</td><td style="padding:7px;text-align:right;border-top:1px solid #e5e7eb">${money(reserve)}</td><td style="padding:7px;text-align:right;border-top:1px solid #e5e7eb" class="${avail<0?'red':'green'}"><b>${money(avail)}</b></td></tr>`}).join('')+'</tbody></table></div></div>':'');
+}
+function updateCCField(id,field,value){
+ const c=db.banks.find(x=>x.id===id&&x.type==='Credit Card');if(!c)return;
+ if(field==='ccOutstanding'||field==='ccStatementDue'){let n=value===''?0:Number(value);if(!Number.isFinite(n)||n<0)return alert('Enter a valid non-negative amount.');c[field]=n}
+ else if(field==='ccDueDate'){c[field]=value||''}
+ else if(field==='ccPaymentBankId'){if(value&&!db.banks.some(b=>b.id===value&&b.type==='Bank'))return alert('Choose a valid Bank account.');c[field]=value||''}
+ save();renderCreditCardDashboard();
+}
+
 function render(){
- ensure();renderTabs();let b=activeBank();document.getElementById('bankTitle').textContent=b.name+(b.type?' — '+b.type:'');
+ ensure();renderTabs();renderCreditCardDashboard();let b=activeBank();document.getElementById('bankTitle').textContent=b.name+(b.type?' — '+b.type:'');
  let filtered=getFilteredRows(),all=[...b.transactions].sort((a,c)=>a.date.localeCompare(c.date)||Number(a.seq||0)-Number(c.seq||0));
  let credits=all.reduce((s,t)=>s+Number(t.credit||0),0),debits=all.reduce((s,t)=>s+Number(t.debit||0),0),opening=all.length?Number(all[0].balance||0)-Number(all[0].credit||0)+Number(all[0].debit||0):0,balance=all.length?Number(all[all.length-1].balance||0):opening+credits-debits;
  document.getElementById('opening').textContent=money(opening);document.getElementById('credits').textContent=money(credits);document.getElementById('debits').textContent=money(debits);document.getElementById('balance').textContent=money(balance);document.getElementById('count').textContent=filtered.length+' shown / '+b.transactions.length+' total';
